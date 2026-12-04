@@ -1,8 +1,6 @@
 const express = require("express");
-// const { open } = require("sqlite");
 const { google } = require('googleapis');
 require('dotenv').config();
-// const sqlite3 = require("sqlite3");
 const path = require("path");
 const { convertLinkToDownloadable } = require("./converter.cjs");
 
@@ -25,11 +23,6 @@ if (!credentialsJsonStr) {
 
 credentials = JSON.parse(credentialsJsonStr);
 
-// const dbPromise = open({
-//   filename: './src/database/charts.db',
-//   driver: sqlite3.Database
-// });
-
 // Google Authクライアントの初期化
 const auth = new google.auth.GoogleAuth({
   credentials: {
@@ -45,7 +38,12 @@ const sheets = google.sheets({ version: 'v4', auth });
 let cachedSheetContents = {};
 let lastCacheUpdateTime = null;
 const CACHE_LIFETIME_MS = 1 * 60 * 1000;
-const SHEET_NAMES_TO_CACHE = ["contents", "likes", "sqlite_sequence", "votes"];
+const SHEET_NAMES_TO_CACHE = ["contents", "likes", "votes"];
+
+// 採番用シートの名前。旧名は移行期間中のフォールバックとして読み書きの対象に残す。
+const SEQUENCE_SHEET_NAME = "sequence";
+const LEGACY_SEQUENCE_SHEET_NAME = "sqlite_sequence";
+let activeSequenceSheetName = SEQUENCE_SHEET_NAME;
 
 async function loadSheetDataToCache() {
     try {
@@ -53,6 +51,14 @@ async function loadSheetDataToCache() {
         for (const sheetName of SHEET_NAMES_TO_CACHE) {
             const data = await getSheetData(sheetName); 
             newCache[sheetName] = data;
+        }
+        // 採番用シートは新名を優先し、無ければ旧名を使う
+        try {
+            newCache.sequence = await getSheetData(SEQUENCE_SHEET_NAME);
+            activeSequenceSheetName = SEQUENCE_SHEET_NAME;
+        } catch (sequenceError) {
+            newCache.sequence = await getSheetData(LEGACY_SEQUENCE_SHEET_NAME);
+            activeSequenceSheetName = LEGACY_SEQUENCE_SHEET_NAME;
         }
         cachedSheetContents = newCache; // 全てのシートのロードが成功したらキャッシュを更新
         lastCacheUpdateTime = new Date();
@@ -68,60 +74,7 @@ async function ensureCacheFreshness() {
     }
 }
 
-// (async function initializeDatabase() {
-//   const db = await dbPromise;
-
-//   await db.exec(`CREATE TABLE IF NOT EXISTS contents (
-//     id INTEGER PRIMARY KEY AUTOINCREMENT,
-//     contentType INTEGER NOT NULL,
-//     title TEXT,
-//     publisher TEXT,
-//     description TEXT,
-//     downloadUrl TEXT,
-//     imageUrl TEXT,
-//     date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-//     downloadCount INTEGER DEFAULT 0,
-//     voteAverageScore REAL DEFAULT 0,
-//     songInfo TEXT
-//   )`);
-
-//   await db.exec(`CREATE TABLE IF NOT EXISTS votes (
-//     id INTEGER PRIMARY KEY AUTOINCREMENT,
-//     contentId INTEGER NOT NULL,
-//     userId TEXT NOT NULL,
-//     name TEXT,
-//     score INTEGER,
-//     comment TEXT,
-//     like INTEGER DEFAULT 0,
-//     date TEXT NOT NULL,
-//     FOREIGN KEY(contentId) REFERENCES contents(id)
-//   )`);
-
-//   await db.exec(`CREATE TABLE IF NOT EXISTS likes (
-//     userId TEXT NOT NULL,
-//     voteId INTEGER NOT NULL,
-//     PRIMARY KEY(userId, voteId),
-//     FOREIGN KEY(voteId) REFERENCES votes(id)
-//   )`);
-// })();
-
 const successMessage = { message: "Operation was successful." };
-
-function transformContent(content) {
-  return {
-    id: Number(content.id),
-    contentType: Number(content.contentType),
-    title: content.title,
-    publisher: content.publisher,
-    description: content.description,
-    downloadUrl: convertLinkToDownloadable(content.downloadUrl),
-    imageUrl: content.imageUrl,
-    date: new Date(content.date),
-    downloadCount: Number(content.downloadCount),
-    voteAverageScore: Number(content.voteAverageScore),
-    songInfo: JSON.parse(content.songInfo || '{"difficulties":[0,0,0,0,0],"hasLua":false}')
-  };
-}
 
 // スプレッドシートからデータを取得し、整形する関数
 async function getSheetData(sheetName) {
@@ -386,7 +339,6 @@ async function deleteSheetRow(sheetName, rowId) {
 }
 
 app.get("/", async (req, res) => {
-  // const db = await dbPromise;
   await ensureCacheFreshness();
   
   // Get the current page from the query string, default to 1
@@ -395,8 +347,6 @@ app.get("/", async (req, res) => {
   // const offset = (page - 1) * itemsPerPage;
 
   // Fetch the total number of contents
-  // const totalContents = await db.get(`SELECT COUNT(*) AS count FROM contents`);
-  // const totalPages = Math.ceil(totalContents.count / itemsPerPage);
   const allContents = cachedSheetContents.contents || []; // 'contents' シートのデータを取得
   const totalContentsCount = allContents.length;
   const totalPages = Math.ceil(totalContentsCount / itemsPerPage);
@@ -405,12 +355,6 @@ app.get("/", async (req, res) => {
   const paginatedContents = allContents.slice(startIndex, endIndex);
 
   // Fetch the current page of contents
-  // const contents = await db.all(`SELECT * FROM contents LIMIT ? OFFSET ?`, [itemsPerPage, offset]);
-  // const list = contents.map(transformContent);
-  // const contentsWithFormattedDate = list.map(content => ({
-  //   ...content,
-  //   date: content.date.toISOString().slice(0, 10).replace(/-/g, "/"),
-  // }));
 
   const contentsWithFormattedDate = paginatedContents.map(content => ({
     ...content,
@@ -435,21 +379,8 @@ app.get("/support", async (req, res) => {
 });
 
 app.get("/contents", async (req, res) => {
-  // const db = await dbPromise;
-  // const contents = await db.all(`SELECT * FROM contents`);
   await ensureCacheFreshness();
   // const contents = await getSheetData("contents");
-  // const list = contents.map(c => ({
-  //   id: c.id,
-  //   contentType: c.contentType,
-  //   title: c.title,
-  //   publisher: c.publisher,
-  //   date: c.date,
-  //   downloadCount: c.downloadCount,
-  //   voteAverageScore: c.voteAverageScore,
-  //   songInfo: JSON.parse(c.songInfo || '{}'),
-  //   downloadUrl: convertLinkToDownloadable(c.downloadUrl)
-  // }));
   // const list = [...contents];
   const list = cachedSheetContents.contents || [];
   res.status(200).json({ contents: list });
@@ -457,7 +388,6 @@ app.get("/contents", async (req, res) => {
 
 app.get("/contents/:id", async (req, res) => {
   const id = req.params.id;
-  // const db = await dbPromise;
 
   try {
     await ensureCacheFreshness();
@@ -471,16 +401,10 @@ app.get("/contents/:id", async (req, res) => {
   } catch (error) {
     res.status(500).json({ message: "Failed to retrieve content." });
   }
-  // const content = await db.get(`SELECT * FROM contents WHERE id = ?`, [id]);
-  // if (content) {
-  //   content.downloadUrl = convertLinkToDownloadable(content.downloadUrl);
-  // }
-  // res.status(200).json({ contents: content });
 });
 
 app.get("/contents/:id/description", async (req, res) => {
   const id = req.params.id;
-  // const db = await dbPromise;
 
   try {
     await ensureCacheFreshness();
@@ -495,16 +419,10 @@ app.get("/contents/:id/description", async (req, res) => {
     res.status(500).json({ message: "Failed to retrieve description." });
   }
 
-  // const content = await db.get(`SELECT description, downloadUrl, imageUrl FROM contents WHERE id = ?`, [id]);
-  // if (content) {
-  //   content.downloadUrl = convertLinkToDownloadable(content.downloadUrl);
-  // }
-  // res.status(200).json(content);
 });
 
 app.put("/contents/:id/downloaded", async (req, res) => {
   const id = req.params.id;
-  // const db = await dbPromise;
   try {
     await loadSheetDataToCache();
     const currentContentFromCache = cachedSheetContents.contents.find(c => c.id == id);
@@ -517,8 +435,6 @@ app.put("/contents/:id/downloaded", async (req, res) => {
     const newDownloadCount = currentDownloadCount + 1;
     await updateSheetCell("contents", Number(id), "downloadCount", newDownloadCount);
     await loadSheetDataToCache();
-    // await db.run(`UPDATE contents SET downloadCount = downloadCount + 1 WHERE id = ?`, [id]);
-    // const updatedContent = await db.get(`SELECT downloadCount FROM contents WHERE id = ?`, [id]);
     res.status(200).send(successMessage);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -526,9 +442,6 @@ app.put("/contents/:id/downloaded", async (req, res) => {
 });
 
 app.get("/votes", async (req, res) => {
-  // const db = await dbPromise;
-  // const votes = await db.all(`SELECT * FROM votes`);
-  // res.status(200).json({ votes });
   try {
     await ensureCacheFreshness();
     const votes = cachedSheetContents.votes || [];
@@ -540,9 +453,6 @@ app.get("/votes", async (req, res) => {
 
 app.get("/contents/:id/vote", async (req, res) => {
   const id = req.params.id;
-  // const db = await dbPromise;
-  // const votes = await db.all(`SELECT * FROM votes WHERE contentId = ?`, [id]);
-  // res.status(200).json({ votes });
   
   try {
     await ensureCacheFreshness();
@@ -556,14 +466,13 @@ app.get("/contents/:id/vote", async (req, res) => {
 
 app.post("/contents/:id/vote", async (req, res) => {
   const contentId = req.params.id;
-  // const db = await dbPromise;
   try {
     await ensureCacheFreshness(); 
     const allVotes = cachedSheetContents.votes || [];
-    const sqliteSequenceData = cachedSheetContents.sqlite_sequence || [];
+    const sequenceData = cachedSheetContents.sequence || [];
     let nextVoteId = 1;
 
-    const votesSeqEntry = sqliteSequenceData.find(entry => entry.name === 'votes');
+    const votesSeqEntry = sequenceData.find(entry => entry.name === 'votes');
     
     let currentSeq = 0;
 
@@ -598,30 +507,21 @@ app.post("/contents/:id/vote", async (req, res) => {
     await appendSheetRow("votes", newVoteData);
 
     await ensureCacheFreshness(); 
-    const currentSqliteSequenceData = cachedSheetContents.sqlite_sequence || [];
-    const currentVotesSeqEntry = currentSqliteSequenceData.find(entry => entry.name === 'votes');
+    const currentSequenceData = cachedSheetContents.sequence || [];
+    const currentVotesSeqEntry = currentSequenceData.find(entry => entry.name === 'votes');
 
     if (currentVotesSeqEntry) {
         // 'votes'エントリが既に存在する場合、更新
-        // 'sqlite_sequence'シートでは'name'列がIDとして機能するため、rowIdに'votes'を渡す
-        await updateSheetCell("sqlite_sequence", 'votes', 'seq', nextVoteId);
+        // 採番用シートでは'name'列がIDとして機能するため、rowIdに'votes'を渡す
+        await updateSheetCell(activeSequenceSheetName, 'votes', 'seq', nextVoteId);
     } else {
         // 'votes'エントリがない場合、新しい行を追加
         const newSeqData = { name: 'votes', seq: nextVoteId };
-        await appendSheetRow("sqlite_sequence", newSeqData);
+        await appendSheetRow(activeSequenceSheetName, newSeqData);
     }
 
     await loadSheetDataToCache();
 
-    // await db.run(`INSERT INTO votes (contentId, userId, name, score, comment, like, date) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
-    //   contentId,
-    //   req.body.userId,
-    //   req.body.name,
-    //   req.body.score,
-    //   req.body.comment,
-    //   req.body.like || 0,
-    //   req.body.date
-    // ]);
     res.status(200).send(successMessage);
     updateVoteAverageScore(contentId);
   } catch (error) {
@@ -632,7 +532,6 @@ app.post("/contents/:id/vote", async (req, res) => {
 app.put("/contents/:id/vote", async (req, res) => {
   const contentId = req.params.id;
   const voteId = req.body.id;
-  // const db = await dbPromise;
   try {
     await loadSheetDataToCache();
     const currentVoteFromCache = cachedSheetContents.votes.find(v => v.id == voteId);
@@ -653,15 +552,6 @@ app.put("/contents/:id/vote", async (req, res) => {
     await updateSheetRow("votes", Number(voteId), updatedVoteData);
     await loadSheetDataToCache();
 
-    // await db.run(`UPDATE votes SET name = ?, score = ?, comment = ?, like = 0, date = ? WHERE id = ? AND userId = ?`, [
-    //   req.body.name,
-    //   req.body.score,
-    //   req.body.comment,
-    //   req.body.date,
-    //   voteId,
-    //   req.body.userId
-    // ]);
-    // await db.run(`DELETE FROM likes WHERE voteId = ?`, [voteId]);
     res.status(200).send(successMessage);
     updateVoteAverageScore(contentId);
   } catch (error) {
@@ -670,8 +560,6 @@ app.put("/contents/:id/vote", async (req, res) => {
 });
 
 const updateVoteAverageScore = async (contentId) => {
-  // const db = await dbPromise;
-  // const votes = await db.all(`SELECT score FROM votes WHERE contentId = ?`, [contentId]);
   await ensureCacheFreshness();
   const allVotes = cachedSheetContents.votes || [];
   const votes = allVotes.filter(vote => vote.contentId == contentId);
@@ -679,15 +567,11 @@ const updateVoteAverageScore = async (contentId) => {
   if (votes.length === 0) return;
   const total = votes.reduce((sum, v) => sum + v.score, 0);
   const averageScore = total / votes.length;
-  // await db.run(`UPDATE contents SET voteAverageScore = ? WHERE id = ?`, [averageScore, contentId]);
   await updateSheetCell("contents", contentId, "voteAverageScore", averageScore);
 };
 
 app.get("/likes/:userId", async (req, res) => {
   const userId = req.params.userId;
-  // const db = await dbPromise;
-  // const likes = await db.all(`SELECT * FROM likes WHERE userId = ?`, [userId]);
-  // res.status(200).json({ likes });
   try {
     await ensureCacheFreshness();
     const allLikes = cachedSheetContents.likes || [];
@@ -701,7 +585,6 @@ app.get("/likes/:userId", async (req, res) => {
 app.put("/likes/:userId", async (req, res) => {
   const voteId = req.body.voteId;
   const userId = req.params.userId;
-  // const db = await dbPromise;
   try {
     const newLikeDataForSheet = {
       userId: userId,
@@ -720,8 +603,6 @@ app.put("/likes/:userId", async (req, res) => {
     await updateSheetCell("votes", Number(voteId), "like", newLikeCount);
     await loadSheetDataToCache();
 
-    // await db.run(`INSERT INTO likes (userId, voteId) VALUES (?, ?)`, [userId, voteId]);
-    // await db.run(`UPDATE votes SET like = like + 1 WHERE id = ?`, [voteId]);
     res.status(200).send(successMessage);
   } catch (error) {
     res.status(500).json({ message: error.message });
