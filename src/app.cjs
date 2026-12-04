@@ -41,7 +41,7 @@ const CACHE_LIFETIME_MS = 1 * 60 * 1000;
 const SHEET_NAMES_TO_CACHE = ["contents", "likes", "votes"];
 
 // 採番用シートの名前。旧名は移行期間中のフォールバックとして読み書きの対象に残す。
-const SEQUENCE_SHEET_NAME = "sequences";
+const SEQUENCE_SHEET_NAME = "sequence";
 const LEGACY_SEQUENCE_SHEET_NAME = "sqlite_sequence";
 let activeSequenceSheetName = SEQUENCE_SHEET_NAME;
 
@@ -54,10 +54,10 @@ async function loadSheetDataToCache() {
         }
         // 採番用シートは新名を優先し、無ければ旧名を使う
         try {
-            newCache.sequences = await getSheetData(SEQUENCE_SHEET_NAME);
+            newCache.sequence = await getSheetData(SEQUENCE_SHEET_NAME);
             activeSequenceSheetName = SEQUENCE_SHEET_NAME;
         } catch (sequenceError) {
-            newCache.sequences = await getSheetData(LEGACY_SEQUENCE_SHEET_NAME);
+            newCache.sequence = await getSheetData(LEGACY_SEQUENCE_SHEET_NAME);
             activeSequenceSheetName = LEGACY_SEQUENCE_SHEET_NAME;
         }
         cachedSheetContents = newCache; // 全てのシートのロードが成功したらキャッシュを更新
@@ -469,7 +469,7 @@ app.post("/contents/:id/vote", async (req, res) => {
   try {
     await ensureCacheFreshness(); 
     const allVotes = cachedSheetContents.votes || [];
-    const sequenceData = cachedSheetContents.sequences || [];
+    const sequenceData = cachedSheetContents.sequence || [];
     let nextVoteId = 1;
 
     const votesSeqEntry = sequenceData.find(entry => entry.name === 'votes');
@@ -507,7 +507,7 @@ app.post("/contents/:id/vote", async (req, res) => {
     await appendSheetRow("votes", newVoteData);
 
     await ensureCacheFreshness(); 
-    const currentSequenceData = cachedSheetContents.sequences || [];
+    const currentSequenceData = cachedSheetContents.sequence || [];
     const currentVotesSeqEntry = currentSequenceData.find(entry => entry.name === 'votes');
 
     if (currentVotesSeqEntry) {
