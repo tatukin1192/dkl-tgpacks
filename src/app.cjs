@@ -64,6 +64,7 @@ async function loadSheetDataToCache() {
         lastCacheUpdateTime = new Date();
     } catch (error) {
         // エラーが発生してもサーバーは停止させず、古いキャッシュを使うか、空のままにする
+        console.error("Failed to load sheet data:", error && error.message ? error.message : error);
     }
 }
 
